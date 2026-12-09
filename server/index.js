@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
+import { authenticateStaff, constantTimeEqual, isStaffSession, staffLoginEnabled } from "./lib/rtcsStaff.js";
 import { getDb, query as dbQuery, run as dbRun, queryOne as dbQueryOne } from "./lib/db.js";
 import { syncAll, testGL } from "./lib/sync.js";
 import { buildDashboard, periodToWindow, PERIOD_KEYS } from "./lib/aggregator.js";
@@ -32,13 +33,23 @@ app.use(express.urlencoded({ extended: false }));
 // blocked. The session cookie is SameSite=Lax so it is sent inside
 // that cross-site iframe. The cookie stores an HMAC of a fixed string keyed by
 // the password — never the password itself.
+//
+// Optional staff sign-in (server/lib/rtcsStaff.js): username "rtcs" plus
+// RTCS_STAFF_PASSWORD. Unset or empty disables it and leaves this gate as it
+// was, including the password-only page. The staff cookie uses the same name
+// and a different token, so existing client sessions stay valid. A staff
+// session also skips the CEO View and Team Performance locks.
+//
+// This dashboard has no separate session-salt env. The staff token is derived
+// from the existing session marker below. The owner HMAC formula is unchanged.
 const AUTH_PASSWORD = process.env.DASHBOARD_PASSWORD || "";
 const AUTH_COOKIE = "limehouse_auth";
+const SESSION_MARKER = "limehouse-session-v1";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days (seconds)
 
 function authToken() {
   return crypto.createHmac("sha256", AUTH_PASSWORD || "unset")
-    .update("limehouse-session-v1").digest("hex");
+    .update(SESSION_MARKER).digest("hex");
 }
 function parseCookies(header) {
   const out = {};
@@ -54,10 +65,27 @@ function timingSafeEqual(a, b) {
   if (ab.length !== bb.length) return false;
   return crypto.timingSafeEqual(ab, bb);
 }
+function sessionCookie(req) {
+  return parseCookies(req.headers.cookie)[AUTH_COOKIE];
+}
+function isStaffRequest(req) {
+  return isStaffSession(sessionCookie(req), SESSION_MARKER);
+}
 function isAuthed(req) {
-  if (!AUTH_PASSWORD) return false; // not configured → fail closed (deny) rather than expose data
-  const cookies = parseCookies(req.headers.cookie);
-  return cookies[AUTH_COOKIE] ? timingSafeEqual(cookies[AUTH_COOKIE], authToken()) : false;
+  const c = sessionCookie(req);
+  // Staff token first, so a staff session is never mistaken for the client
+  // session. The owner token formula above is unchanged. No client password
+  // still fail-closes everyone who is not staff.
+  if (isStaffSession(c, SESSION_MARKER)) return true;
+  if (!AUTH_PASSWORD) return false;
+  return c ? timingSafeEqual(c, authToken()) : false;
+}
+function setAuthCookie(res, token) {
+  res.setHeader("Set-Cookie",
+    `${AUTH_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_MAX_AGE}; SameSite=Lax`);
+}
+function clientIp(req) {
+  return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
 // CSRF defense for state-changing requests. The session cookie is SameSite=None
@@ -69,6 +97,12 @@ function csrfOk(req) {
 }
 
 function loginPage(showError) {
+  // Username is shown only while staff login is enabled. No helper text.
+  // Disabled, the hidden username input is the same password-manager field as before.
+  const usernameRow = staffLoginEnabled()
+    ? `<label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" style="margin-bottom:14px">`
+    : `<input type="text" name="username" autocomplete="username" value="limehouse" hidden aria-hidden="true">`;
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Limehouse · Sign in</title>
@@ -95,7 +129,7 @@ function loginPage(showError) {
   <form class="card" method="POST" action="/login">
     <h1>Limehouse Dashboard</h1>
     <p class="sub">Enter the password to continue.</p>
-    <input type="text" name="username" autocomplete="username" value="limehouse" hidden aria-hidden="true">
+    ${usernameRow}
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
     ${showError ? `<div class="err">Incorrect password. Please try again.</div>` : ""}
@@ -121,16 +155,31 @@ app.get("/login", (req, res) => {
   res.type("html").send(loginPage(false));
 });
 app.post("/login", (req, res) => {
-  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  const ip = clientIp(req);
+  const pw = (req.body && req.body.password) || "";
+  const username = req.body && req.body.username;
+  // Staff username is checked only when RTCS_STAFF_PASSWORD is set. A reject
+  // or limit does not fall through to the client password and does not count
+  // toward the client throttle below (that limiter stays 10 / 15 min). Any
+  // other username — including a blank one — keeps the existing login.
+  const staff = authenticateStaff(username, pw, SESSION_MARKER, ip);
+  if (staff.status === "limited") {
+    return res.status(429).type("html").send(loginPage(true));
+  }
+  if (staff.status === "ok") {
+    setAuthCookie(res, staff.token);
+    return res.redirect("/");
+  }
+  if (staff.status === "reject") {
+    return res.status(401).type("html").send(loginPage(true));
+  }
   const rec = loginThrottle(ip);
   if (rec.count >= LOGIN_MAX_FAILS) {
     return res.status(429).type("html").send(loginPage(true));
   }
-  const pw = (req.body && req.body.password) || "";
   if (AUTH_PASSWORD && timingSafeEqual(pw, AUTH_PASSWORD)) {
     loginAttempts.delete(ip);
-    res.setHeader("Set-Cookie",
-      `${AUTH_COOKIE}=${authToken()}; HttpOnly; Path=/; Max-Age=${SESSION_MAX_AGE}; SameSite=Lax`);
+    setAuthCookie(res, authToken());
     return res.redirect("/");
   }
   rec.count++;
@@ -254,10 +303,32 @@ app.get("/api/dashboard", async (req, res) => {
     res.status(503).json({ error: "Data not yet loaded. Run a sync first.", fetching: e.building });
     return;
   }
-  res.json({
+  const body = {
     ...e.payload,
     sync: { fetchedAt: e.builtAt, isStale: e.builtAt ? Date.now() - e.builtAt > TTL_MS : true },
-  });
+  };
+  // staff: true is the only addition, and only for a staff session. The page
+  // reads it and skips CEO View and Team Performance prompts. The client
+  // payload is otherwise unchanged.
+  if (isStaffRequest(req)) body.staff = true;
+  res.json(body);
+});
+
+// CEO View and Team Performance share this unlock. The value lives in env when
+// set; otherwise the previous in-page password stays here and is never sent
+// to the browser. A staff session is already unlocked and gets no cookie.
+const CEO_VIEW_PASSWORD_FALLBACK = "LimehouseRTCS";
+export function ceoViewPassword() {
+  const value = process.env.CEO_VIEW_PASSWORD;
+  if (typeof value === "string" && value.length > 0) return value;
+  return CEO_VIEW_PASSWORD_FALLBACK;
+}
+app.post("/api/view-unlock", (req, res) => {
+  if (!csrfOk(req)) return res.status(403).json({ error: "Forbidden" });
+  if (isStaffRequest(req)) return res.json({ ok: true });
+  const pw = (req.body && req.body.password) || "";
+  if (constantTimeEqual(pw, ceoViewPassword())) return res.json({ ok: true });
+  return res.status(401).json({ error: "Incorrect password." });
 });
 
 // ── Sync trigger ─────────────────────────────────────────────────────────────
@@ -623,6 +694,11 @@ app.get("/", (req, res) => {
 app.use(express.static(STATIC_ROOT, { etag: false, lastModified: false }));
 
 // ── Start ────────────────────────────────────────────────────────────────────
+// Production always listens. Skip the bind only when the test runner sets
+// NODE_ENV=test, or when an embed sets DASHBOARD_NO_LISTEN=1 and binds the
+// exported app itself.
+export { app };
+if (process.env.NODE_ENV !== "test" && process.env.DASHBOARD_NO_LISTEN !== "1") {
 app.listen(PORT, "0.0.0.0", async () => {
   console.log(`[server] Listening on http://0.0.0.0:${PORT}`);
   console.log(`[server] Static root: ${STATIC_ROOT}`);
@@ -652,3 +728,4 @@ app.listen(PORT, "0.0.0.0", async () => {
     }
   })();
 });
+}
