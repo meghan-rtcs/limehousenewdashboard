@@ -26,7 +26,7 @@ const CSRF = "LimehouseDashboard";
 
 process.env.NODE_ENV = "test";
 process.env.DASHBOARD_NO_LISTEN = "1";
-process.env.DB_PATH = path.join(tmp, "dashboard.sqlite");
+process.env.LIMEHOUSE_DB_PATH = path.join(tmp, "dashboard.sqlite");
 process.env.DASHBOARD_PASSWORD = OWNER_PASSWORD;
 process.env.RTCS_STAFF_PASSWORD = STAFF_PASSWORD;
 process.env.CEO_VIEW_PASSWORD = VIEW_PASSWORD;

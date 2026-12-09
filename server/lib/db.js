@@ -3,14 +3,14 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// DB_PATH overrides the file for tests. Unset, the path is unchanged.
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, "..", "data", "limehouse.sqlite");
+// LIMEHOUSE_DB_PATH overrides the file for tests. Unset, the path is unchanged.
+const LIMEHOUSE_DB_PATH = process.env.LIMEHOUSE_DB_PATH || path.join(__dirname, "..", "data", "limehouse.sqlite");
 
 let _db = null;
 
 export function getDb() {
   if (_db) return _db;
-  _db = new Database(DB_PATH);
+  _db = new Database(LIMEHOUSE_DB_PATH);
   _db.pragma("journal_mode = WAL");
   _db.pragma("busy_timeout = 5000");
   migrate(_db);
