@@ -70,6 +70,8 @@ Required (already configured):
 - `BUILDIUM_CLIENT_SECRET`
 - `RENTENGINE_API_TOKEN`
 - `DASHBOARD_PASSWORD` — single shared password that gates the whole dashboard (see Authentication below)
+- `RTCS_STAFF_PASSWORD` — optional. Username `rtcs` plus this password opens a full session (every tab and action). Unset or empty leaves the sign-in page password-only.
+- `CEO_VIEW_PASSWORD` — optional override for the CEO View and Team Performance unlock. Unset keeps the server fallback.
 
 Postgres env vars (`DATABASE_URL`, `PG*`) are present but unused by this app.
 
@@ -77,10 +79,12 @@ Postgres env vars (`DATABASE_URL`, `PG*`) are present but unused by this app.
 
 The entire dashboard is behind a single shared password (`DASHBOARD_PASSWORD`). Implemented in `server/index.js` as a cookie-session login page (`GET/POST /login`, `POST /logout`), not HTTP Basic Auth — the Replit preview is a cross-site iframe where native Basic Auth prompts are blocked and `SameSite=Lax` cookies aren't sent.
 
-- Session cookie `limehouse_auth` = HMAC-SHA256 of a fixed string keyed by the password (never the password itself), set `HttpOnly; SameSite=None; Secure; Max-Age=30d`. Changing the password invalidates all sessions.
-- An auth-gate middleware is registered after the `/login`/`/logout` routes and before all data/api/static/debug routes: it redirects HTML requests to `/login` and returns `401` JSON for `/api/*`. Fail-closed: if `DASHBOARD_PASSWORD` is unset, everything is denied.
-- CSRF: mutating POST routes (`/api/sync`, `/api/sync-leadsimple`) require header `X-Requested-With: LimehouseDashboard` (the frontend Sync button sends it). New mutating endpoints must add the same check.
-- Login attempts are throttled to 10 failures per IP per 15 minutes.
+- Session cookie `limehouse_auth` = HMAC-SHA256 of a fixed string keyed by the password (never the password itself), set `HttpOnly; Path=/; SameSite=Lax; Max-Age=30d`. Changing the password invalidates client sessions. A staff session uses the same cookie name and flags.
+- An auth-gate middleware is registered after the `/login`/`/logout` routes and before all data/api/static/debug routes: it redirects HTML requests to `/login` and returns `401` JSON for `/api/*`. Fail-closed: if `DASHBOARD_PASSWORD` is unset, client sign-in stays denied.
+- Optional staff sign-in (`server/lib/rtcsStaff.js`): when `RTCS_STAFF_PASSWORD` is set, the sign-in page shows a username field. Username `rtcs` sets the same `limehouse_auth` cookie to a different token, so existing client sessions stay signed in. That session is signed in and skips the CEO View and Team Performance prompts (`staff: true` on the dashboard payload). No extra cookie is set for those views. Unset or empty, the page stays password-only.
+- CEO View and Team Performance share one unlock. The check is on `POST /api/view-unlock` (`CEO_VIEW_PASSWORD`, or the server fallback when that env is unset). The password is not in the page.
+- CSRF: mutating POST routes (`/api/sync`, `/api/sync-leadsimple`, `/api/view-unlock`) require header `X-Requested-With: LimehouseDashboard` (the frontend Sync button and the view unlock send it). New mutating endpoints must add the same check.
+- Client login attempts are throttled to 10 failures per IP per 15 minutes. Staff sign-in failures are limited separately to 8 per 15 minutes per IP and do not count toward the client throttle.
 
 ## Workflow
 

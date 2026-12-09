@@ -819,10 +819,31 @@ const VarA = (function() {
 
   const TEAM_QUARTERS = ['q1', 'q2', 'q3', 'q4'];
 
+  // CEO View and Team Performance share one unlock. The password is checked
+  // on the server. A staff session is already unlocked and does not write the
+  // session flag, so the next person on this browser is not left in.
+  function viewStartsUnlocked() {
+    return window.LIMEHOUSE_STAFF === true || sessionStorage.getItem('limehouse_ceo') === '1';
+  }
+  function submitViewPassword(pw) {
+    return fetch('/api/view-unlock', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'LimehouseDashboard',
+      },
+      body: JSON.stringify({ password: pw }),
+    }).then((res) => {
+      if (!res.ok) return false;
+      sessionStorage.setItem('limehouse_ceo', '1');
+      return true;
+    }).catch(() => false);
+  }
+
   function TeamPerformanceView({ mobile, setDrillKey }) {
     const [selectedRole, setSelectedRole] = useState(TEAM?.roles?.[0]?.id || 'pm');
     const [pw, setPw] = useState('');
-    const [unlocked, setUnlocked] = useState(() => sessionStorage.getItem('limehouse_ceo') === '1');
+    const [unlocked, setUnlocked] = useState(viewStartsUnlocked);
     const [err, setErr] = useState(false);
 
     // Team Performance has its OWN period selector (Q1–Q4 of the current
@@ -859,7 +880,7 @@ const VarA = (function() {
     if (!unlocked) {
       return (
         <div style={{ minHeight: 480, display:'flex', alignItems:'center', justifyContent:'center' }}>
-          <form onSubmit={(e) => { e.preventDefault(); if (pw === 'LimehouseRTCS') { sessionStorage.setItem('limehouse_ceo','1'); setUnlocked(true); } else { setErr(true); } }}
+          <form onSubmit={(e) => { e.preventDefault(); submitViewPassword(pw).then((ok) => { if (ok) setUnlocked(true); else setErr(true); }); }}
             style={{ background:'#fff', border:'1px solid #e5e8e2', borderRadius:8, padding:'28px 32px', width: mobile?280:340, boxShadow:'0 4px 18px rgba(0,0,0,0.04)' }}>
             <div style={{ fontSize:11, fontWeight:700, letterSpacing:'0.12em', textTransform:'uppercase', color:'#9aa595', marginBottom:6 }}>Team Performance</div>
             <div style={{ fontSize:15, color:'#1c2119', marginBottom:18, fontWeight:500 }}>Enter password to continue</div>
@@ -1023,12 +1044,12 @@ const VarA = (function() {
 
   function CeoView({ mobile, SD, showSource, setDrillKey, k }) {
     const [pw, setPw] = useState('');
-    const [unlocked, setUnlocked] = useState(() => sessionStorage.getItem('limehouse_ceo') === '1');
+    const [unlocked, setUnlocked] = useState(viewStartsUnlocked);
     const [err, setErr] = useState(false);
     if (!unlocked) {
       return (
         <div style={{ minHeight: 480, display:'flex', alignItems:'center', justifyContent:'center' }}>
-          <form onSubmit={(e) => { e.preventDefault(); if (pw === 'LimehouseRTCS') { sessionStorage.setItem('limehouse_ceo','1'); setUnlocked(true); } else { setErr(true); } }}
+          <form onSubmit={(e) => { e.preventDefault(); submitViewPassword(pw).then((ok) => { if (ok) setUnlocked(true); else setErr(true); }); }}
             style={{ background:'#fff', border:'1px solid #e5e8e2', borderRadius:8, padding:'28px 32px', width: mobile?280:340, boxShadow:'0 4px 18px rgba(0,0,0,0.04)' }}>
             <div style={{ fontSize:11, fontWeight:700, letterSpacing:'0.12em', textTransform:'uppercase', color:'#9aa595', marginBottom:6 }}>CEO View</div>
             <div style={{ fontSize:15, color:'#1c2119', marginBottom:18, fontWeight:500 }}>Enter password to continue</div>

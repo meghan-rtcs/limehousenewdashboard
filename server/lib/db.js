@@ -3,7 +3,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DB_PATH = path.join(__dirname, "..", "data", "limehouse.sqlite");
+// DB_PATH overrides the file for tests. Unset, the path is unchanged.
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, "..", "data", "limehouse.sqlite");
 
 let _db = null;
 
